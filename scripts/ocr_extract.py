@@ -10,6 +10,8 @@ from tqdm import tqdm
 IMAGE_FOLDER = "data/odtu_lost_found_images"
 OUTPUT_PATH = "data/ocr_results.json"
 
+os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
+
 print("Turkce ve Ingilizce OCR Modeli yukleniyor...")
 reader = easyocr.Reader(['tr', 'en'])
 
