@@ -2,3 +2,5 @@ easyocr
 tqdm
 chromadb
 sentence-transformers
+rank_bm25
+pandas
