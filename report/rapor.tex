@@ -63,7 +63,7 @@
 \begin{center}
 \begin{tabular}{ll}
 \textbf{Course} & Natural Language Processing (NLP) \\
-\textbf{Instructor} & Dr. Batuhan Bardak \\
+\textbf{Instructor} & Batuhan Bardak \\
 \textbf{Institution} & Middle East Technical University (METU) \\
 \end{tabular}
 \end{center}
@@ -329,18 +329,37 @@ it to evaluate semantic relationships more deeply than unidirectional
 \subsection{The Observed ``Negative Reranking'' Effect}
 
 In a comparison over five test scenarios, it was observed that
-integrating the reranker counter-intuitively reduced the success rate
-from 80\% to 60\%. Root-cause analysis revealed that the multilingual
-cross-encoder assigns low confidence scores to texts containing purely
-Turkish campus jargon, such as ``physics lawn'' or ``student ID.'' The
-model fails to adequately learn the context among these words due to
-the language barrier, which causes the document that was already
-correctly identified by hybrid search to be pushed to the bottom of the
-list by the cross-encoder. This finding is an important experimental
-result showing that general-purpose cross-encoders do not always
-improve performance for low-resource/jargon-heavy languages in
-multilingual NLP systems, and it is discussed in detail in the
-Discussion section of this report.
+integrating the \texttt{CrossEncoder("BAAI/bge-reranker-v2-m3",
+max\_length=512)} model counter-intuitively kept the success rate at
+\textbf{80\%} instead of improving it, with the reranker behaving as a
+source of negative interference rather than a refinement step. Root-cause
+analysis revealed that the multilingual cross-encoder assigns low
+confidence scores to texts containing purely Turkish campus jargon, such
+as ``physics lawn'' or ``student ID.'' The model fails to adequately
+learn the context among these words due to the language barrier, which
+causes the document that was already correctly identified by hybrid
+search to be pushed to the bottom of the list by the cross-encoder.
+
+\paragraph{A concrete failure case.} For the query ``\emph{kütüphanede
+gri cüzdanımı unuttum}'' (``I forgot my gray wallet in the library''),
+hybrid search correctly retrieved the matching post at rank~1. However,
+after reranking, the cross-encoder pushed the correct document down and
+incorrectly promoted a completely unrelated post describing a car
+anomaly (``\ldots arabada unutmuşum. Araç\ldots Toyota Yaris\ldots'')
+to the top. Inspecting the model's behavior suggests a clear logic
+error: the reranker over-weighted the surface-level keyword overlap
+between the verb forms ``unuttum'' (I forgot) and ``unutmuşum'' (I had
+forgotten), while effectively ignoring the actual objects named in the
+query --- ``cüzdan'' (wallet) and ``kütüphane'' (library). This case
+demonstrates that general-purpose multilingual cross-encoders can be
+misled by superficial lexical overlap and the unstructured, noisy
+nature of OCR-derived Instagram text, sometimes overriding an otherwise
+correct first-stage retrieval result.
+
+This finding is an important experimental result showing that
+general-purpose cross-encoders do not always improve performance for
+low-resource/jargon-heavy languages in multilingual NLP systems, and it
+is discussed in detail in the Discussion section of this report.
 
 % =====================================================
 \section{Evaluation Methodology and Results}
