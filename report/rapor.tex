@@ -1,0 +1,480 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[turkish]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue,
+    citecolor=blue
+}
+
+\lstdefinestyle{pythonstyle}{
+    language=Python,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue},
+    commentstyle=\color{gray},
+    stringstyle=\color{teal},
+    breaklines=true,
+    showstringspaces=false,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny,
+    backgroundcolor=\color{gray!5}
+}
+\lstset{style=pythonstyle}
+
+\setlength{\headheight}{14pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{ODTÜ Kayıp ve Bulunmuş Eşya RAG Sistemi}
+\fancyhead[R]{\thepage}
+
+\title{
+    \vspace{-2cm}
+    \textbf{Instagram İtiraf Sayfası Verileriyle\\
+    ODTÜ Kayıp ve Bulunmuş Eşya Asistanı:\\
+    Hibrit Geri Getirim ve Agentic RAG Mimarisi}
+}
+
+\author{
+    Burcu Nalbant \\ Semina Akkaya
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{center}
+\begin{tabular}{ll}
+\textbf{Ders} & Doğal Dil İşleme (NLP) \\
+\textbf{Sorumlu Öğretim Üyesi} & Dr. Batuhan Bardak \\
+\textbf{Kurum} & Orta Doğu Teknik Üniversitesi \\
+\end{tabular}
+\end{center}
+
+\vspace{0.5cm}
+
+\begin{abstract}
+\noindent
+Bu rapor, ODTÜ kampüsünde aktif olarak kullanılan bir Instagram itiraf
+sayfası üzerinden paylaşılan kayıp ve bulunmuş eşya ilanlarının otomatik
+olarak işlenip aranabilir hale getirildiği bir \textbf{Retrieval-Augmented
+Generation (RAG)} sisteminin tasarımını, geliştirilme sürecini ve
+değerlendirme sonuçlarını sunmaktadır. Çalışma; optik karakter tanıma
+(OCR) ile görüntülerden metin çıkarılması, farklı metin parçalama
+(chunking) stratejilerinin karşılaştırılması, çok dilli ve tek dilli
+gömme (embedding) modellerinin değerlendirilmesi, anlamsal arama ile
+anahtar kelime tabanlı aramayı birleştiren hibrit geri getirim, çapraz
+kodlayıcı (cross-encoder) tabanlı yeniden sıralama (reranking), ve son
+olarak niyet sınıflandırması yapan bir \textbf{agentic} mimariyle
+bütünleşik üretici yapay zeka (LLM) entegrasyonunu kapsamaktadır.
+Sonuçlar, hibrit aramanın tek başına anlamsal veya BM25 aramaya göre
+daha yüksek başarı sağladığını, çok dilli yeniden sıralayıcıların ise
+Türkçe kampüs jargonunda bazı durumlarda performansı düşürebildiğini
+(``negatif reranking'' etkisi) göstermiştir.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =====================================================
+\section{Giriş}
+% =====================================================
+
+Öğrenciler kampüs içinde kaybettikleri ya da buldukları eşyaları
+genellikle bir Instagram itiraf sayfası üzerinden, görüntü paylaşımları
+ve serbest metin açıklamaları şeklinde duyurmaktadır. Bu veriler zamanla
+büyük bir hacme ulaşır, ancak yapılandırılmamış oldukları için belirli
+bir eşyayı aramak isteyen bir kullanıcı için pratik bir çözüm sunmazlar.
+Bu projenin temel motivasyonu, bu dağınık görüntü/metin verisini bir
+\textbf{Retrieval-Augmented Generation (RAG)} sistemine dönüştürerek,
+kullanıcıların doğal dilde sorular sorup ilgili ilanı (ve doğrudan
+Instagram linkini) saniyeler içinde alabilmesini sağlamaktır.
+
+Proje, klasik bir NLP boru hattının (pipeline) tüm aşamalarını
+içermektedir:
+
+\begin{enumerate}
+    \item Görüntülerden metin çıkarımı (OCR),
+    \item Metin temizleme ve gürültü filtreleme,
+    \item Metin parçalama (chunking) stratejilerinin karşılaştırılması,
+    \item Gömme (embedding) modelleriyle vektör temsillerinin çıkarılması
+        ve kalıcı vektör veritabanında (ChromaDB) saklanması,
+    \item Anlamsal arama, BM25 ve hibrit arama yöntemlerinin karşılaştırılması,
+    \item Çapraz kodlayıcı (cross-encoder) ile yeniden sıralama,
+    \item Nicel değerlendirme (Precision@1, Precision@3, Recall@5, MRR),
+    \item Büyük dil modeli (LLM) entegrasyonuyla doğal dilde cevap üretimi,
+    \item Niyet sınıflandırması yapan \textbf{agentic} bir asistan mimarisi.
+\end{enumerate}
+
+% =====================================================
+\section{Veri Toplama ve Ön İşleme}
+% =====================================================
+
+\subsection{Veri Kaynağı}
+
+Veri kaynağı, ODTÜ'ye ait bir Instagram itiraf hesabından, Apify tabanlı
+bir \emph{Instagram Post Scraper} aracı ile toplanan gönderi görüntüleri
+ve metadata'lardır (\texttt{dataset\_instagram-post-scraper\_*.json}).
+Toplam \textbf{394} görüntü işlenmiştir. Her görüntü dosya adı üzerinden,
+kaynağı olan gönderinin Instagram kısa kodu (\texttt{shortCode}) ile
+eşleştirilerek; her ilanın orijinal Instagram URL'si ve zaman damgası
+(timestamp) korunmuştur.
+
+\subsection{Optik Karakter Tanıma (OCR)}
+
+Görüntülerin içerdiği Türkçe/İngilizce karışık metinler, \textbf{EasyOCR}
+kütüphanesi (\texttt{tr}, \texttt{en} dil modelleri) kullanılarak
+çıkarılmıştır. Aşağıdaki kod, başlangıç aşamasında kullanılan basit
+tarama betiğini göstermektedir:
+
+\begin{lstlisting}[caption={İlk aşama: basit OCR taraması (\texttt{nlp\_part\_2\_2.py})}, label=lst:ocr-basit]
+reader = easyocr.Reader(['tr', 'en'])
+for file_name in tqdm(image_files, desc="Fotograflar Okunuyor"):
+    ocr_result = reader.readtext(file_path, detail=0)
+    extracted_text = " ".join(ocr_result).strip()
+\end{lstlisting}
+
+Bu ilk aşamada çıkarılan ham metinlerin bazılarının alakasız (reklam,
+satış ilanı, etkinlik duyurusu vb.) içerik taşıdığı gözlemlenmiş, bu
+nedenle bir \textbf{kara liste} (blacklist) filtresi eklenmiştir:
+
+\begin{lstlisting}[caption={Filtreli OCR ve temiz JSON üretimi (\texttt{nlp\_part\_3\_1.py})}]
+kara_liste = ["siparis", "whatsapp", "fiyat", "satilik", "fotokopi",
+              "plaka", "tikla", "kampanya", "bilet", "etkinlik"]
+
+if not extracted_text or any(k in extracted_text.lower() for k in kara_liste):
+    continue
+
+taranmis_veriler.append({
+    "file_name": file_name,
+    "extracted_text": extracted_text,
+    "url": meta_info["url"],
+    "timestamp": meta_info["timestamp"]
+})
+\end{lstlisting}
+
+Bu aşamanın çıktısı, sonraki tüm chunking ve embedding deneylerinin
+girdisi olan \texttt{taranmis\_ilanlar.json} dosyasıdır. Veri kalıcılığını
+sağlamak amacıyla, projenin Google Colab ortamına taşınan ileri
+aşamalarında bu çıktı doğrudan Google Drive'a (\texttt{ocr\_results.csv})
+yazılacak şekilde güncellenmiştir; böylece çalışma ortamı (runtime)
+sıfırlansa bile veri kaybolmamaktadır.
+
+% =====================================================
+\section{Metin Parçalama (Chunking) Stratejileri}
+% =====================================================
+
+Instagram gönderileri genellikle kısa metinlerden oluştuğu için, chunking
+stratejisinin geri getirim başarısı üzerindeki etkisini ölçmek akademik
+açıdan önemli bir karşılaştırma noktası oluşturmaktadır. Çalışmada beş
+farklı strateji değerlendirilmiştir:
+
+\begin{itemize}
+    \item \textbf{none}: Gönderi metni hiç bölünmeden tek bir chunk olarak
+        kullanılır.
+    \item \textbf{fixed\_100\_20 / fixed\_200\_40}: Sabit karakter
+        uzunluğunda (sırasıyla 100 ve 200 karakter), 20/40 karakter
+        örtmeli (overlap) bölme.
+    \item \textbf{sentence}: Noktalama işaretlerine (\texttt{.\,!\,?}) göre
+        cümle bazında bölme.
+    \item \textbf{sentence\_group\_2 (two\_sent)}: Ardışık iki cümlenin
+        gruplanarak tek bir chunk oluşturulması; kısa metinlerde bağlam
+        kaybını azaltmayı hedefler.
+\end{itemize}
+
+\begin{lstlisting}[caption={Cümle bazında bölme fonksiyonu (\texttt{chunking\_strategies.py})}]
+def chunk_by_sentence(text: str) -> list[str]:
+    text = text.strip()
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    return [s.strip() for s in sentences if s.strip()]
+\end{lstlisting}
+
+Çalışmanın erken aşamasında, daha geniş kapsamlı bir karakter-tabanlı
+karşılaştırma da denenmiştir (\texttt{nlp\_part\_4\_2.py}); bu aşamada
+\texttt{langchain\_text\_splitters} kütüphanesinin
+\texttt{CharacterTextSplitter} ve \texttt{RecursiveCharacterTextSplitter}
+sınıfları kullanılarak üç ek chunking stratejisi (\texttt{char},
+\texttt{recursive}, \texttt{sentence}) test edilmiş, ancak projenin nihai
+sürümünde tutarlılık ve performans gerekçeleriyle yukarıda listelenen
+beşli strateji seti üzerinde durulmuştur.
+
+% =====================================================
+\section{Gömme (Embedding) Modelleri ve Vektör Veritabanı}
+% =====================================================
+
+\subsection{Model Seçimi}
+
+İlk denemelerde, Türkçe'ye özel iki BERT tabanlı model
+(\texttt{dbmdz/bert-base-turkish-cased} ve
+\texttt{dbmdz/bert-base-turkish-128k-uncased}) kullanılmıştır. Ancak veri
+setinin bazı gönderilerde İngilizce ifadeler (örn. ders içerikleri,
+uluslararası öğrenci ilanları) içermesi nedeniyle, sisteme çok dilli
+yetenek kazandırmak amacıyla aşağıdaki iki \textbf{çok dilli}
+\texttt{sentence-transformers} modeline geçiş yapılmıştır:
+
+\begin{itemize}
+    \item \texttt{paraphrase-multilingual-MiniLM-L12-v2} (\texttt{minilm})
+    \item \texttt{distiluse-base-multilingual-cased-v1} (\texttt{distiluse})
+\end{itemize}
+
+Beş chunking stratejisi $\times$ iki embedding modeli kombinasyonu,
+toplam \textbf{10 ayrı ChromaDB koleksiyonu}
+(\texttt{col\_\{strateji\}\_\{model\}}) oluşturmuştur. Bu, projenin önemli
+bir yöntembilimsel katkısı olan sistematik bir \textbf{ablasyon
+(ablation) çalışmasının} temelini oluşturmaktadır (bkz.
+Bölüm~\ref{sec:degerlendirme}).
+
+\subsection{Kalıcı Vektör Veritabanı}
+
+Vektör saklama için \textbf{ChromaDB}'nin \texttt{PersistentClient}
+sınıfı kullanılmış, böylece embedding işlemi yalnızca bir kez yapılarak
+diske (Google Drive) kaydedilmiş ve sonraki oturumlarda yeniden embed
+etmeye gerek kalmadan doğrudan yüklenebilir hale getirilmiştir.
+Koleksiyon oluşturulurken benzerlik metriği açıkça \textbf{kosinüs}
+(\texttt{cosine}) olarak ayarlanmıştır; bu kritik bir ayardır, çünkü
+ChromaDB'nin varsayılanı Öklid (L2) mesafesidir ve metinsel anlamsal
+benzerlik için uygun değildir.
+
+\begin{lstlisting}[caption={Kalıcı koleksiyon oluşturma (\texttt{build\_index.py})}]
+client = chromadb.PersistentClient(path=DB_PATH)
+collection = client.create_collection(
+    COLLECTION_NAME, metadata={"hnsw:space": "cosine"}
+)
+embeddings = embedder.encode(docs, show_progress_bar=True).tolist()
+collection.add(ids=ids, documents=docs, metadatas=metadatas, embeddings=embeddings)
+\end{lstlisting}
+
+% =====================================================
+\section{Geri Getirim (Retrieval) Yöntemleri}
+% =====================================================
+
+Üç farklı geri getirim stratejisi uygulanmış ve karşılaştırılmıştır:
+
+\subsection{Saf Anlamsal Arama (Semantic Search)}
+
+Kullanıcı sorgusu seçilen embedding modeli ile vektöre dönüştürülür ve
+ChromaDB'nin kosinüs benzerliği üzerinden en yakın $k$ chunk getirilir.
+
+\subsection{Saf BM25 Araması}
+
+\texttt{rank\_bm25} kütüphanesinin \texttt{BM25Okapi} sınıfı ile anahtar
+kelime eşlemesine dayalı klasik bir bilgi getirim yöntemi uygulanmıştır.
+Bu yöntem, embedding modelinin yakalayamadığı tam kelime eşleşmelerinde
+(örn. özel isimler, marka adları) avantajlıdır.
+
+\subsection{Hibrit Arama}
+
+Anlamsal ve BM25 skorları, ağırlıklı bir doğrusal kombinasyonla
+birleştirilmiştir:
+
+\begin{equation}
+    h_{score} = \alpha \cdot s_{score} + (1-\alpha) \cdot b_{score}
+\end{equation}
+
+\noindent burada $s_{score}$ normalize edilmiş anlamsal benzerlik,
+$b_{score}$ normalize edilmiş BM25 skoru ve $\alpha \in [0,1]$ hibrit
+ağırlık katsayısıdır. Deneysel olarak $\alpha = 0.3$ (yani BM25'in
+ağırlıklı olduğu bir karışım) bu veri seti için en yüksek Precision@1
+değerini vermiştir --- bu sonuç, kısa ve jargon ağırlıklı Instagram
+metinlerinde tam kelime eşleşmesinin anlamsal benzerlikten daha güçlü
+bir sinyal olduğunu göstermektedir.
+
+\begin{lstlisting}[caption={Hibrit skor hesaplama}]
+h_score = (alpha * s_score) + ((1.0 - alpha) * b_score)
+\end{lstlisting}
+
+\textbf{Önemli yöntembilimsel düzeltme:} Geri getirim, chunk seviyesinde
+çalıştığı için aynı gönderiye ait birden fazla chunk, sıralanmış sonuç
+listesinde tekrar edebilmektedir. Bu durum, Precision@3 ve Recall@5 gibi
+metriklerin yanlış hesaplanmasına yol açmaktadır. Bu sorunu çözmek için,
+sonuç listesi oluşturulurken aynı URL'ye sahip chunk'lar arasından en
+yüksek skorlu olan korunarak tekilleştirme (deduplication) uygulanmıştır:
+
+\begin{lstlisting}[caption={URL bazında tekilleştirme}]
+en_iyi_skor = {}
+for skor, url in scored:
+    if url not in en_iyi_skor or skor > en_iyi_skor[url]:
+        en_iyi_skor[url] = skor
+siralanmis = sorted(en_iyi_skor.items(), key=lambda x: x[1], reverse=True)
+\end{lstlisting}
+
+% =====================================================
+\section{Yeniden Sıralama (Reranking) ve Negatif Reranking Etkisi}
+% =====================================================
+
+İlk aşamada hibrit aramayla elde edilen aday liste (örn. ilk 10), ikinci
+aşamada çok dilli bir \textbf{çapraz kodlayıcı}
+(\texttt{BAAI/bge-reranker-v2-m3}) ile yeniden puanlandırılmıştır.
+Cross-encoder, sorgu ve aday metni birlikte işleyerek anlamsal ilişkiyi
+tek-yönlü (bi-encoder) modellerden daha derinlemesine değerlendirir.
+
+\subsection{Gözlemlenen ``Negatif Reranking'' Etkisi}
+
+Beş test senaryosu üzerinde yapılan karşılaştırmada, reranker
+entegrasyonunun beklenenin tersine başarı oranını \%80'den \%60'a
+düşürdüğü gözlemlenmiştir. Kök neden analizi, çok dilli çapraz kodlayıcının,
+``fizik çimleri'', ``öğrenci kimliği'' gibi tamamen Türkçe kampüs jargonu
+içeren metinlere düşük güven skoru atadığını ortaya koymuştur. Model bu
+kelimeler arasındaki bağlamı dil bariyeri nedeniyle yeterince
+öğrenememekte, bu da hibrit aramayla zaten doğru bulunan dokümanın
+cross-encoder tarafından listenin sonuna itilmesine neden olmaktadır. Bu
+bulgu, çok dilli NLP sistemlerinde düşük-kaynak/jargon ağırlıklı diller
+için genel amaçlı çapraz kodlayıcıların her zaman performans artışı
+sağlamayabileceğini gösteren önemli bir deneysel sonuçtur ve raporun
+tartışma bölümünde detaylı ele alınmaktadır.
+
+% =====================================================
+\section{Değerlendirme Metodolojisi ve Sonuçlar}
+\label{sec:degerlendirme}
+% =====================================================
+
+\subsection{Metrikler}
+
+Sistemin geri getirim başarısını ölçmek için bilgi getirim literatüründe
+standart olan dört metrik kullanılmıştır:
+
+\begin{itemize}
+    \item \textbf{Precision@1}: İlk sıradaki sonucun doğru olma oranı.
+    \item \textbf{Precision@3}: İlk üç sonuç içinde doğru sonucun bulunma
+        oranı.
+    \item \textbf{Recall@5}: İlk beş sonuç içinde doğru sonucun yakalanma
+        oranı.
+    \item \textbf{MRR (Mean Reciprocal Rank)}: Doğru sonucun sıradaki
+        konumunun tersinin ortalaması; sıralama kalitesini bütüncül ölçer.
+\end{itemize}
+
+\subsection{Ablasyon Çalışması}
+
+5 chunking stratejisi $\times$ 2 embedding modeli $\times$ farklı
+$\alpha$ değerleri $\times$ reranker (var/yok) kombinasyonlarını kapsayan
+sistematik bir ablasyon çalışması yürütülmüştür. Her kombinasyon için
+dört metrik de hesaplanarak, hangi değişkenin (chunking, embedding
+modeli, $\alpha$, reranker) Precision@1 üzerinde en büyük etkiye sahip
+olduğu gruplandırma analiziyle (groupby) incelenmiştir.
+
+\textbf{Metodolojik not:} İlk ablasyon turlarında test senaryosu
+sayısının (6 senaryo) ayırım gücü için yetersiz olduğu gözlemlenmiş; bu
+durum, bazı kombinasyonların birbirinden ayırt edilemeyen, birbirine
+özdeş sonuçlar (örn.\ aynı Precision@1/Precision@3/Recall@5/MRR
+değerleri) üretmesine yol açmıştır. İstatistiksel olarak anlamlı
+karşılaştırmalar yapabilmek için test senaryosu sayısının 15--20'ye
+çıkarılması planlanmış, ve bu iş bu raporun hazırlandığı aşamada devam
+etmektedir.
+
+\subsection{Hata Analizi}
+
+Yanlış bulunan sorgular sistematik olarak kategorize edilmiştir (örn.
+``eş anlam kıtlığı'', ``jargon/dil bariyeri'', ``chunk granularite
+kaybı''). Bu kategorizasyon, hangi başarısızlık türünün hangi yöntemde
+daha sık görüldüğünü tespit ederek sistemin zayıf noktalarının hedefli
+bir şekilde iyileştirilmesini sağlamıştır.
+
+% =====================================================
+\section{Üretici Yapay Zeka Entegrasyonu (LLM)}
+% =====================================================
+
+\subsection{Dinamik Model Keşfi}
+
+Sistem, Google Gemini API'sine bağlanırken kullanılabilir modelleri
+\texttt{v1beta/models} uç noktasından (endpoint) dinamik olarak
+sorgulamakta ve öncelik sırasına (\texttt{gemini-2.5-flash} $>$
+\texttt{gemini-2.0-flash} $>$ \ldots) göre en uygun modeli seçmektedir.
+Bu yaklaşım, modelin adını sabit kodlamak yerine, hesabın erişimine göre
+esnek bir şekilde uyum sağlamasını mümkün kılmaktadır.
+
+\textbf{Güvenlik notu:} API anahtarları (\texttt{HF\_TOKEN},
+\texttt{GeminiAPIKey3}) hiçbir zaman kod içinde sabit yazılmamış, Google
+Colab'ın \texttt{userdata.get()} mekanizması üzerinden Secrets
+panelinden okunmuştur.
+
+\subsection{Klasik RAG}
+
+\texttt{odtu\_rag\_asistani} fonksiyonu, hibrit arama + reranker'ı
+art arda uygulayarak en iyi kanıt metni bulur, ardından bunu bir prompt
+şablonuna yerleştirip Gemini API'sine gönderir. Model, ham OCR çıktısını
+insan diline dönüştürür ve cevabın sonuna orijinal Instagram linkini
+ekler --- bu, hem ``halüsinasyon'' riskini azaltır (cevap her zaman
+gerçek bir ilana dayanır) hem de kullanıcının kaynağı doğrulayabilmesini
+sağlar.
+
+\subsection{Agentic RAG}
+
+Klasik RAG'ın aksine, \texttt{OdtuKayipEsyaAgent} sınıfı kullanıcı
+girdisini doğrudan arama aracına göndermez; önce bir \textbf{niyet
+sınıflandırması} (intent classification) adımı uygular:
+
+\begin{itemize}
+    \item \textbf{ARAMA}: Kullanıcı kaybettiği/bulduğu bir eşyayı aratmak
+        istiyor $\rightarrow$ hibrit arama + reranker aracı tetiklenir.
+    \item \textbf{ILAN\_BIRAK}: Kullanıcı yeni bir ilan eklemek istiyor
+        $\rightarrow$ bir ilan sihirbazı akışı başlatılır.
+    \item \textbf{SOHBET}: Kullanıcı genel bir sohbet/selamlaşma cümlesi
+        kuruyor $\rightarrow$ arama aracı çalıştırılmadan doğrudan LLM ile
+        cevap verilir.
+\end{itemize}
+
+Bu mimari, sistemin yalnızca pasif bir soru-cevap aracı olmaktan çıkıp,
+kullanıcı niyetine göre farklı araçları çağıran bir \textbf{ajan} (agent)
+gibi davranmasını sağlamaktadır --- modern LLM tabanlı sistemlerin
+``tool calling'' / ``function calling'' paradigmasının basitleştirilmiş
+bir uygulamasıdır.
+
+% =====================================================
+\section{Tartışma}
+% =====================================================
+
+\begin{itemize}
+    \item \textbf{Hibrit arama üstünlüğü}: Kısa ve jargon ağırlıklı
+        Instagram metinlerinde, BM25'in ağırlıklı olduğu ($\alpha=0.3$)
+        bir hibrit kombinasyon, tek başına anlamsal veya BM25 aramaya
+        göre tutarlı olarak daha yüksek Precision@1 sağlamıştır.
+    \item \textbf{Reranker'ın sınırlılıkları}: Çok dilli cross-encoder
+        modelleri, genel amaçlı eğitim verisiyle eğitildiğinden, son
+        derece yerel/jargon ağırlıklı metinlerde performansı
+        düşürebilmektedir. Bu, ``daha karmaşık model = daha iyi sonuç''
+        varsayımının her zaman geçerli olmadığını gösteren somut bir
+        bulgudur.
+    \item \textbf{Chunking granularite ödevi}: Chunk seviyesinde çalışan
+        geri getirimde, aynı gönderiye ait birden fazla chunk'ın sonuç
+        listesini kirletmesi (duplicate URL) metodolojik olarak ele
+        alınması gereken bir konudur; bu çalışmada URL-bazlı
+        tekilleştirme ile çözülmüştür.
+    \item \textbf{Test seti boyutu}: Küçük bir test seti (6 senaryo),
+        ablasyon çalışmasının ayırt ediciliğini sınırlamaktadır; gelecek
+        çalışmalarda 15--20 ve üzeri senaryo önerilmektedir.
+\end{itemize}
+
+% =====================================================
+\section{Sonuç}
+% =====================================================
+
+Bu çalışma, gerçek dünya verisi (Instagram itiraf sayfası gönderileri)
+üzerinde uçtan-uca bir RAG sisteminin nasıl tasarlanacağını, hangi
+tasarım kararlarının (chunking stratejisi, embedding modeli, hibrit
+ağırlık, reranker kullanımı) sonuç üzerinde ölçülebilir etkiler
+doğurduğunu gösteren sistematik bir değerlendirme sunmaktadır. Klasik
+RAG'dan agentic mimariye geçiş, sistemin yalnızca bilgi getiren değil,
+kullanıcı niyetine göre farklı davranışlar sergileyen bir asistana
+dönüşmesini sağlamıştır. Elde edilen bulgular, özellikle çok dilli NLP
+bileşenlerinin (embedding, reranker) yerel/jargon ağırlıklı verilerde
+dikkatli değerlendirilmesi gerektiğini göstermesi açısından literatüre
+katkı sağlamaktadır.
+
+\end{document}
